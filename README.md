@@ -96,11 +96,6 @@ The main application relies primarily on Python's standard library, alongside th
 │       ├── yt_dlp/
 │       ├── bundle/
 │       └── yt-dlp.cmd
-│
-├── LICENCE/
-│   ├── LICENSE-YT-install
-│   ├── LICENSE-IXD.md
-│   └── LICENSE-YT-DLP.md
 ```
 
 ## How it works
