@@ -1,0 +1,21 @@
+[package]
+name = "yt-install-setup"
+version = "1.0.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+eframe = "0.29"
+image = { version = "0.25", default-features = false, features = ["ico", "png", "bmp"] }
+dirs = "5"
+mslnk = "0.1"
+winreg = "0.52"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true

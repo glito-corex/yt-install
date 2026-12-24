@@ -1,85 +1,102 @@
-name: Compiler et créer l'installateur
+name: Build YT_install
 
 on:
   push:
     branches: [main, master]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: write
 
 env:
-  # Laisser vide pour la détection automatique, sinon ex. : src/main.py
-  MAIN_SCRIPT: ''
+  MAIN_SCRIPT: ''   # ex. : src/main.py (vide = détection automatique)
+  IXD_SOURCE: ''    # ex. : IXD/ixd/Cargo.toml ou main.rs (vide = détection)
+  RUSTFLAGS: '-C target-feature=+crt-static'
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
-      - name: Installer les dépendances
+      - name: Dépendances
         shell: pwsh
         run: |
-          python -m pip install --upgrade pip pyinstaller
+          python -m pip install --upgrade pip pyinstaller pillow "yt-dlp[default]"
           if (Test-Path requirements.txt) { pip install -r requirements.txt }
 
-      - name: Compiler avec PyInstaller
+      - name: Icône du projet
         shell: pwsh
         run: |
-          $all = @(Get-ChildItem -Recurse -Filter *.py |
-            Where-Object { $_.FullName -notmatch '\\(\.git|\.github|venv|\.venv|tests?|build|dist)\\' })
-          if ($env:MAIN_SCRIPT) {
-            $scripts = @(Get-Item $env:MAIN_SCRIPT)
+          $img = Get-ChildItem -Recurse -Include *.ico | Select-Object -First 1
+          if (-not $img) { $img = Get-ChildItem -Recurse -Include *icon*.png,*logo*.png | Select-Object -First 1 }
+          if (-not $img) { throw "Aucune icône (.ico ou icon/logo .png) dans le dépôt" }
+          python -c "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGBA').save('setup/icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])" $img.FullName
+
+      - name: runtime-yt-dlp.exe
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --onefile --console --icon NONE --name runtime-yt-dlp --collect-submodules yt_dlp --collect-all yt_dlp_ejs --specpath build build-tools/ytdlp_entry.py
+          if ($LASTEXITCODE -ne 0) { throw "Échec yt-dlp" }
+
+      - name: runtime-ixd.exe (Rust)
+        shell: pwsh
+        run: |
+          $src = $env:IXD_SOURCE
+          if (-not $src) {
+            $c = @(Get-ChildItem -Recurse -Filter Cargo.toml | Where-Object { $_.FullName -notmatch '\\(setup|target)\\' })
+            if ($c.Count -eq 0) { $c = @(Get-ChildItem -Recurse -Filter main.rs | Where-Object { $_.FullName -notmatch '\\(setup|target)\\' }) }
+            if ($c.Count -ne 1) { git ls-files; throw "Renseigne IXD_SOURCE (voir la liste des fichiers ci-dessus)" }
+            $src = $c[0].FullName
+          }
+          if ($src -like '*.toml') {
+            cargo build --release --manifest-path $src --target-dir ixd-target
+            if ($LASTEXITCODE -ne 0) { throw "Échec cargo" }
+            $bin = @(Get-ChildItem ixd-target\release\*.exe)
+            if ($bin.Count -ne 1) { throw "Plusieurs ou aucun exe : $($bin.Name)" }
+            Copy-Item $bin[0].FullName dist\runtime-ixd.exe
           } else {
-            $scripts = @($all | Where-Object { Select-String -Path $_.FullName -Pattern '__name__\s*==\s*.__main__' -Quiet })
-            if ($scripts.Count -eq 0 -and $all.Count -eq 1) { $scripts = $all }
-          }
-          if ($scripts.Count -eq 0) { throw "Script principal introuvable : renseigne MAIN_SCRIPT." }
-
-          New-Item -ItemType Directory -Force app | Out-Null
-          foreach ($s in $scripts) {
-            $gui = Select-String -Path $s.FullName -Pattern '^\s*(from|import)\s+(tkinter|customtkinter|PyQt\d|PySide\d)' -Quiet
-            $mode = if ($gui) { '--windowed' } else { '--console' }
-            Write-Host "Compilation de $($s.Name) ($mode)"
-            pyinstaller --noconfirm --clean --onedir --contents-directory . $mode --paths $s.DirectoryName --name $s.BaseName $s.FullName
-            if ($LASTEXITCODE -ne 0) { throw "Échec de $($s.Name)" }
-            Copy-Item "dist\$($s.BaseName)\*" app -Recurse -Force
+            rustc --edition 2021 -C opt-level=3 -C target-feature=+crt-static $src -o dist\runtime-ixd.exe
+            if ($LASTEXITCODE -ne 0) { throw "Échec rustc" }
           }
 
-          # Copier les autres fichiers du dépôt (dossier YT-DLP, licences, etc.)
-          Get-ChildItem -Force |
-            Where-Object { $_.Name -notin '.git','.github','app','build','dist','installer.iss' -and $_.Extension -notin '.py','.spec' } |
-            Copy-Item -Destination app -Recurse -Force
-
-          $main = $scripts | Where-Object { $_.BaseName -match '^(yt[-_]?install|main|app)$' } | Select-Object -First 1
-          if (-not $main) { $main = $scripts[0] }
-          "EXE_NAME=$($main.BaseName).exe" >> $env:GITHUB_ENV
-
-      - name: Créer l'installateur
+      - name: yt-install.exe
         shell: pwsh
         run: |
-          choco install innosetup -y --no-progress
-          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $iscc) { throw "ISCC.exe introuvable" }
-          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { "0.0.$env:GITHUB_RUN_NUMBER" }
-          & $iscc.FullName "/DAppVersion=$version" "/DExeName=$env:EXE_NAME" installer.iss
-          if ($LASTEXITCODE -ne 0) { throw "Échec d'Inno Setup" }
+          if ($env:MAIN_SCRIPT) { $s = @(Get-Item $env:MAIN_SCRIPT) }
+          else {
+            $s = @(Get-ChildItem -Recurse -Filter *.py |
+              Where-Object { $_.FullName -notmatch '\\(build-tools|build|dist|IXD|YT-DLP|tests?)\\' } |
+              Where-Object { Select-String -Path $_.FullName -Pattern '__name__\s*==\s*.__main__' -Quiet })
+            $best = @($s | Where-Object { $_.BaseName -match '^(yt[-_]?install|main|app)$' })
+            if ($best.Count -eq 1) { $s = $best }
+          }
+          if ($s.Count -ne 1) { git ls-files; throw "Renseigne MAIN_SCRIPT" }
+          $gui = Select-String -Path $s[0].FullName -Pattern '^\s*(from|import)\s+(tkinter|customtkinter|PyQt\d|PySide\d)' -Quiet
+          $mode = if ($gui) { '--windowed' } else { '--console' }
+          $ico = (Resolve-Path setup/icon.ico).Path
+          $hook = (Resolve-Path build-tools/redirect_hook.py).Path
+          pyinstaller --noconfirm --onefile $mode --icon $ico --runtime-hook $hook --paths $s[0].DirectoryName --name yt-install --specpath build $s[0].FullName
+          if ($LASTEXITCODE -ne 0) { throw "Échec yt-install" }
+
+      - name: Installateur Rust
+        shell: pwsh
+        run: |
+          cargo build --release --manifest-path setup/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw "Échec installateur" }
 
       - uses: actions/upload-artifact@v6
         with:
-          name: YT_install-Setup
-          path: Output/*.exe
+          name: yt-install-setup
+          path: setup/target/release/yt-install-setup.exe
 
-      - name: Publier la release (tags v*)
+      - name: Release (tags v*)
         if: github.ref_type == 'tag'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME (Get-Item Output\*.exe).FullName --generate-notes
+        run: gh release create $env:GITHUB_REF_NAME setup/target/release/yt-install-setup.exe --generate-notes
