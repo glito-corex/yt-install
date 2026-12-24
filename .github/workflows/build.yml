@@ -1,0 +1,85 @@
+name: Compiler et créer l'installateur
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  # Laisser vide pour la détection automatique, sinon ex. : src/main.py
+  MAIN_SCRIPT: ''
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Installer les dépendances
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip pyinstaller
+          if (Test-Path requirements.txt) { pip install -r requirements.txt }
+
+      - name: Compiler avec PyInstaller
+        shell: pwsh
+        run: |
+          $all = @(Get-ChildItem -Recurse -Filter *.py |
+            Where-Object { $_.FullName -notmatch '\\(\.git|\.github|venv|\.venv|tests?|build|dist)\\' })
+          if ($env:MAIN_SCRIPT) {
+            $scripts = @(Get-Item $env:MAIN_SCRIPT)
+          } else {
+            $scripts = @($all | Where-Object { Select-String -Path $_.FullName -Pattern '__name__\s*==\s*.__main__' -Quiet })
+            if ($scripts.Count -eq 0 -and $all.Count -eq 1) { $scripts = $all }
+          }
+          if ($scripts.Count -eq 0) { throw "Script principal introuvable : renseigne MAIN_SCRIPT." }
+
+          New-Item -ItemType Directory -Force app | Out-Null
+          foreach ($s in $scripts) {
+            $gui = Select-String -Path $s.FullName -Pattern '^\s*(from|import)\s+(tkinter|customtkinter|PyQt\d|PySide\d)' -Quiet
+            $mode = if ($gui) { '--windowed' } else { '--console' }
+            Write-Host "Compilation de $($s.Name) ($mode)"
+            pyinstaller --noconfirm --clean --onedir --contents-directory . $mode --paths $s.DirectoryName --name $s.BaseName $s.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Échec de $($s.Name)" }
+            Copy-Item "dist\$($s.BaseName)\*" app -Recurse -Force
+          }
+
+          # Copier les autres fichiers du dépôt (dossier YT-DLP, licences, etc.)
+          Get-ChildItem -Force |
+            Where-Object { $_.Name -notin '.git','.github','app','build','dist','installer.iss' -and $_.Extension -notin '.py','.spec' } |
+            Copy-Item -Destination app -Recurse -Force
+
+          $main = $scripts | Where-Object { $_.BaseName -match '^(yt[-_]?install|main|app)$' } | Select-Object -First 1
+          if (-not $main) { $main = $scripts[0] }
+          "EXE_NAME=$($main.BaseName).exe" >> $env:GITHUB_ENV
+
+      - name: Créer l'installateur
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe introuvable" }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { "0.0.$env:GITHUB_RUN_NUMBER" }
+          & $iscc.FullName "/DAppVersion=$version" "/DExeName=$env:EXE_NAME" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Échec d'Inno Setup" }
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: YT_install-Setup
+          path: Output/*.exe
+
+      - name: Publier la release (tags v*)
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME (Get-Item Output\*.exe).FullName --generate-notes
