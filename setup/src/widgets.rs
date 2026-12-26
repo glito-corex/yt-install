@@ -52,30 +52,47 @@ pub fn text(ui: &egui::Ui, pos: Pos2, value: &str, size: f32, bold: bool, color:
 
 /// Fond de la fenêtre : barre latérale, zone principale et séparateurs.
 pub fn chrome(ui: &egui::Ui) {
-    let all = Rect::from_min_size(Pos2::ZERO, vec2(878.0, 573.0));
+    let all = ui.ctx().screen_rect();
+    let footer = all.max.y - 74.0;
     let line = Stroke::new(1.0_f32, BORDER);
     let p = ui.painter();
     p.rect_filled(all, 14.0, BACKGROUND);
     let left = egui::Rounding { nw: 14.0, sw: 14.0, ne: 0.0, se: 0.0 };
     p.rect_filled(Rect::from_min_max(all.min, pos2(265.0, all.max.y)), left, SIDEBAR);
     p.line_segment([pos2(265.0, 0.0), pos2(265.0, all.max.y)], line);
-    p.line_segment([pos2(265.0, 499.0), pos2(all.max.x, 499.0)], line);
+    p.line_segment([pos2(265.0, footer), pos2(all.max.x, footer)], line);
     p.rect_stroke(all.shrink(0.5), 14.0, line);
 }
 
-/// Les trois points : fermer, réduire, (inactif).
+/// Les trois boutons : fermer, réduire, agrandir.
 pub fn window_dots(ui: &mut egui::Ui, ctx: &egui::Context) {
-    let actions = [
-        (18.0, Color32::from_rgb(255, 95, 87), Some(ViewportCommand::Close)),
-        (31.0, Color32::from_rgb(254, 188, 46), Some(ViewportCommand::Minimized(true))),
-        (44.0, DOT, None),
+    let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let buttons = [
+        (Color32::from_rgb(255, 95, 87), ViewportCommand::Close),
+        (Color32::from_rgb(254, 188, 46), ViewportCommand::Minimized(true)),
+        (Color32::from_rgb(40, 200, 64), ViewportCommand::Maximized(!maximized)),
     ];
-    for (x, hover, action) in actions {
-        let center = pos2(x, 17.5);
-        let response = ui.interact(Rect::from_center_size(center, vec2(13.0, 13.0)), egui::Id::new(("dot", x as i32)), Sense::click());
-        let color = if response.hovered() { hover } else { Color32::from_rgb(58, 56, 64) };
-        ui.painter().circle_filled(center, 4.0, color);
-        if let (true, Some(action)) = (response.clicked(), action) {
+    for (i, (color, action)) in buttons.into_iter().enumerate() {
+        let c = pos2(24.0 + 26.0 * i as f32, 22.0);
+        let response = ui.interact(Rect::from_center_size(c, vec2(24.0, 24.0)), egui::Id::new(("window", i)), Sense::click());
+        let hovered = response.hovered();
+        let p = ui.painter();
+        p.circle_filled(c, 9.0, if hovered { color } else { Color32::from_rgb(66, 64, 74) });
+        // Symbole : croix, trait ou carré.
+        let line = Stroke::new(1.5_f32, if hovered { Color32::from_black_alpha(190) } else { TEXT });
+        match i {
+            0 => {
+                p.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], line);
+                p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], line);
+            }
+            1 => {
+                p.line_segment([c - vec2(4.0, 0.0), c + vec2(4.0, 0.0)], line);
+            }
+            _ => {
+                p.rect_stroke(Rect::from_center_size(c, vec2(7.0, 7.0)), 1.0, line);
+            }
+        }
+        if response.clicked() {
             ctx.send_viewport_cmd(action);
         }
     }
@@ -144,7 +161,7 @@ pub fn button(ui: &mut egui::Ui, rect: Rect, label: &str, style: Style, enabled:
 }
 
 pub fn toggle(ui: &mut egui::Ui, center: Pos2, on: &mut bool) {
-    let rect = Rect::from_center_size(center, vec2(64.0, 35.0));
+    let rect = Rect::from_center_size(center, vec2(44.0, 24.0));
     let id = egui::Id::new(("toggle", center.y as i32));
     if ui.interact(rect, id, Sense::click()).clicked() {
         *on = !*on;
@@ -152,7 +169,7 @@ pub fn toggle(ui: &mut egui::Ui, center: Pos2, on: &mut bool) {
     let t = ui.ctx().animate_bool(id, *on);
     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
     let fill = Color32::from_rgb(mix(58, 118), mix(56, 80), mix(64, 212));
-    ui.painter().rect_filled(rect, 17.5, fill);
-    let x = rect.left() + 17.5 + 29.0 * t;
-    ui.painter().circle_filled(pos2(x, center.y), 15.0, Color32::WHITE);
+    ui.painter().rect_filled(rect, 12.0, fill);
+    let x = rect.left() + 12.0 + 20.0 * t;
+    ui.painter().circle_filled(pos2(x, center.y), 9.0, Color32::WHITE);
 }

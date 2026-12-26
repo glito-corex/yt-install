@@ -19,7 +19,7 @@ const LICENSE: &str = include_str!("../../LICENSE-YT-install");
 const LICENSE_URL: &str = "https://github.com/glito-corex/yt-install/blob/main/LICENSE-YT-install";
 const SIZE: [f32; 2] = [878.0, 573.0];
 const LEFT: f32 = 325.5;
-const RIGHT: f32 = 825.0;
+const MARGIN: f32 = 53.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
@@ -137,7 +137,7 @@ impl Setup {
                 ("Finish", Page::Finish),
             ]
         };
-        text(ui, pos2(31.0, 49.5), "YT-install", 20.0, false, TEXT);
+        text(ui, pos2(31.0, 56.0), "YT-install", 20.0, false, TEXT);
         let y = |i: usize| 118.0 + 46.5 * i as f32;
         let current = steps.iter().position(|s| s.1 == self.page).unwrap_or(0);
         let p = ui.painter();
@@ -157,7 +157,11 @@ impl Setup {
     }
 
     fn content(&mut self, ui: &mut egui::Ui) {
-        let card_rect = |top: f32, bottom: f32| Rect::from_min_max(pos2(LEFT, top), pos2(RIGHT, bottom));
+        // La mise en page suit la taille de la fenêtre (agrandie ou non).
+        let screen = ui.ctx().screen_rect();
+        let right = screen.width() - MARGIN;
+        let card_rect = |top: f32, bottom: f32| Rect::from_min_max(pos2(LEFT, top), pos2(right, bottom));
+        let switch = right - 22.0;
         match self.page {
             Page::Welcome => {
                 self.title(ui, "Welcome to YT-install", "This wizard will install YT-install on your computer.");
@@ -169,7 +173,7 @@ impl Setup {
             }
             Page::License => {
                 self.title(ui, "License agreement", "Please read the license before continuing.");
-                let rect = card_rect(172.0, 402.0);
+                let rect = card_rect(172.0, screen.height() - 171.0);
                 card(ui, rect);
                 let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(16.0)));
                 egui::ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
@@ -179,27 +183,32 @@ impl Setup {
                         ui.add_space(6.0);
                     }
                 });
-                let link = Rect::from_min_size(pos2(LEFT, 411.0), vec2(200.0, 22.0));
+                let link = Rect::from_min_size(pos2(LEFT, screen.height() - 162.0), vec2(200.0, 22.0));
                 let mut row = ui.new_child(egui::UiBuilder::new().max_rect(link));
                 row.hyperlink_to(RichText::new("View on GitHub").size(14.0).color(ACCENT), LICENSE_URL);
-                text(ui, pos2(LEFT, 462.0), "I accept the license agreement", 19.0, false, TEXT);
-                toggle(ui, pos2(790.5, 462.0), &mut self.accepted);
+                text(ui, pos2(LEFT, screen.height() - 111.0), "I accept the license agreement", 19.0, false, TEXT);
+                toggle(ui, pos2(switch, screen.height() - 111.0), &mut self.accepted);
             }
             Page::Location => {
                 self.title(ui, "Choose where to install", "Select the folder where YT-install will be installed.");
-                card(ui, card_rect(189.0, 280.5));
-                let field = Rect::from_min_max(pos2(345.0, 221.0), pos2(700.0, 249.0));
-                ui.put(field, egui::TextEdit::singleline(&mut self.dir).frame(false).font(egui::FontId::proportional(18.0)).text_color(TEXT).vertical_align(egui::Align::Center));
-                let browse = Rect::from_min_max(pos2(714.0, 216.0), pos2(805.0, 253.0));
+                card(ui, card_rect(180.0, 252.0));
+                // Le chemin passe à la ligne s'il est long : il reste toujours visible en entier.
+                let browse = Rect::from_min_max(pos2(right - 90.0, 201.0), pos2(right - 14.0, 231.0));
+                let width = browse.left() - LEFT - 28.0;
+                let id = egui::FontId::proportional(14.5);
+                let height = ui.fonts(|f| f.layout(self.dir.clone(), id.clone(), TEXT, width).size().y);
+                let field = Rect::from_min_size(pos2(LEFT + 16.0, 216.0 - height / 2.0), vec2(width, height));
+                ui.put(field, egui::TextEdit::multiline(&mut self.dir).frame(false).font(id).text_color(TEXT).desired_rows(1).desired_width(width).margin(egui::Margin::ZERO));
+                self.dir.retain(|c| c != '\n' && c != '\r');
                 if button(ui, browse, "Browse", Style::Outline, true) {
                     if let Some(folder) = rfd::FileDialog::new().pick_folder() {
                         self.dir = folder.join("YT-install").display().to_string();
                     }
                 }
-                text(ui, pos2(LEFT, 340.5), "Create desktop shortcut", 21.0, false, TEXT);
-                toggle(ui, pos2(790.5, 340.5), &mut self.desktop);
-                text(ui, pos2(LEFT, 398.5), "Add to Start menu", 21.0, false, TEXT);
-                toggle(ui, pos2(790.5, 398.5), &mut self.menu);
+                text(ui, pos2(LEFT, 306.0), "Create desktop shortcut", 18.0, false, TEXT);
+                toggle(ui, pos2(switch, 306.0), &mut self.desktop);
+                text(ui, pos2(LEFT, 354.0), "Add to Start menu", 18.0, false, TEXT);
+                toggle(ui, pos2(switch, 354.0), &mut self.menu);
             }
             Page::Installing => {
                 if let Some(error) = &self.error {
@@ -218,13 +227,13 @@ impl Setup {
                     }
                     card(ui, card_rect(189.0, 290.0));
                     text(ui, pos2(345.0, 222.0), &self.status, 16.0, false, TEXT);
-                    let track = Rect::from_min_max(pos2(345.0, 252.0), pos2(805.0, 260.0));
+                    let track = Rect::from_min_max(pos2(345.0, 252.0), pos2(right - 20.0, 260.0));
                     ui.painter().rect_filled(track, 4.0, BORDER);
                     let done = track.width() * self.progress.clamp(0.0, 1.0);
                     if done >= 8.0 {
                         gradient(ui, Rect::from_min_size(track.min, vec2(done, 8.0)), 4.0);
                     }
-                    ui.painter().text(pos2(805.0, 222.0), Align2::RIGHT_CENTER, format!("{:.0}%", self.progress * 100.0), font(16.0, true), MUTED);
+                    ui.painter().text(pos2(right - 20.0, 222.0), Align2::RIGHT_CENTER, format!("{:.0}%", self.progress * 100.0), font(16.0, true), MUTED);
                 }
             }
             Page::Finish => {
@@ -243,9 +252,11 @@ impl Setup {
     }
 
     fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let cancel = Rect::from_min_max(pos2(290.0, 516.5), pos2(379.5, 554.0));
-        let back = Rect::from_min_max(pos2(390.0, 516.5), pos2(464.0, 554.0));
-        let next = Rect::from_min_max(pos2(726.5, 516.0), pos2(852.0, 555.0));
+        let screen = ui.ctx().screen_rect();
+        let (w, h) = (screen.width(), screen.height());
+        let cancel = Rect::from_min_max(pos2(290.0, h - 56.5), pos2(379.5, h - 19.0));
+        let back = Rect::from_min_max(pos2(390.0, h - 56.5), pos2(464.0, h - 19.0));
+        let next = Rect::from_min_max(pos2(w - 151.5, h - 57.0), pos2(w - 26.0, h - 18.0));
         let close = |ctx: &egui::Context| ctx.send_viewport_cmd(ViewportCommand::Close);
         let secondary = |ui: &mut egui::Ui, r, label| button(ui, r, label, Style::Secondary, true);
 
@@ -343,7 +354,7 @@ impl eframe::App for Setup {
         egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
             chrome(ui);
             // La fenêtre n'a pas de barre de titre : le haut sert à la déplacer.
-            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], 32.0));
+            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(ui.ctx().screen_rect().width(), 40.0));
             if ui.interact(bar, egui::Id::new("drag"), Sense::drag()).drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }
