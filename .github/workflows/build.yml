@@ -10,8 +10,6 @@ permissions:
   contents: write
 
 env:
-  MAIN_SCRIPT: ''   # ex. : src/main.py (vide = détection automatique)
-  IXD_SOURCE: ''    # ex. : IXD/ixd/Cargo.toml ou main.rs (vide = détection)
   RUSTFLAGS: '-C target-feature=+crt-static'
 
 jobs:
@@ -19,80 +17,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
 
-      - name: Dépendances
-        shell: pwsh
-        run: |
-          python -m pip install --upgrade pip pyinstaller pillow "yt-dlp[default]"
-          if (Test-Path requirements.txt) { pip install -r requirements.txt }
-
-      - name: Icône du projet
-        shell: pwsh
-        run: |
-          $img = Get-ChildItem -Recurse -Include *.ico | Select-Object -First 1
-          if (-not $img) { $img = Get-ChildItem -Recurse -Include *icon*.png,*logo*.png | Select-Object -First 1 }
-          if (-not $img) { throw "Aucune icône (.ico ou icon/logo .png) dans le dépôt" }
-          python -c "import sys; from PIL import Image; Image.open(sys.argv[1]).convert('RGBA').save('setup/icon.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])" $img.FullName
-
-      - name: runtime-yt-dlp.exe
-        shell: pwsh
-        run: |
-          pyinstaller --noconfirm --onefile --console --icon NONE --name runtime-yt-dlp --collect-submodules yt_dlp --collect-all yt_dlp_ejs --specpath build build-tools/ytdlp_entry.py
-          if ($LASTEXITCODE -ne 0) { throw "Échec yt-dlp" }
-
-      - name: runtime-ixd.exe (Rust)
-        shell: pwsh
-        run: |
-          $src = $env:IXD_SOURCE
-          if (-not $src) {
-            $c = @(Get-ChildItem -Recurse -Filter Cargo.toml | Where-Object { $_.FullName -notmatch '\\(setup|target)\\' })
-            if ($c.Count -eq 0) { $c = @(Get-ChildItem -Recurse -Filter main.rs | Where-Object { $_.FullName -notmatch '\\(setup|target)\\' }) }
-            if ($c.Count -ne 1) { git ls-files; throw "Renseigne IXD_SOURCE (voir la liste des fichiers ci-dessus)" }
-            $src = $c[0].FullName
-          }
-          if ($src -like '*.toml') {
-            cargo build --release --manifest-path $src --target-dir ixd-target
-            if ($LASTEXITCODE -ne 0) { throw "Échec cargo" }
-            $bin = @(Get-ChildItem ixd-target\release\*.exe)
-            if ($bin.Count -ne 1) { throw "Plusieurs ou aucun exe : $($bin.Name)" }
-            Copy-Item $bin[0].FullName dist\runtime-ixd.exe
-          } else {
-            rustc --edition 2021 -C opt-level=3 -C target-feature=+crt-static $src -o dist\runtime-ixd.exe
-            if ($LASTEXITCODE -ne 0) { throw "Échec rustc" }
-          }
-
+      # L'application, ensuite embarquée dans l'installateur.
       - name: yt-install.exe
-        shell: pwsh
-        run: |
-          if ($env:MAIN_SCRIPT) { $s = @(Get-Item $env:MAIN_SCRIPT) }
-          else {
-            $s = @(Get-ChildItem -Recurse -Filter *.py |
-              Where-Object { $_.FullName -notmatch '\\(build-tools|build|dist|IXD|YT-DLP|tests?)\\' } |
-              Where-Object { Select-String -Path $_.FullName -Pattern '__name__\s*==\s*.__main__' -Quiet })
-            $best = @($s | Where-Object { $_.BaseName -match '^(yt[-_]?install|main|app)$' })
-            if ($best.Count -eq 1) { $s = $best }
-          }
-          if ($s.Count -ne 1) { git ls-files; throw "Renseigne MAIN_SCRIPT" }
-          $gui = Select-String -Path $s[0].FullName -Pattern '^\s*(from|import)\s+(tkinter|customtkinter|PyQt\d|PySide\d)' -Quiet
-          $mode = if ($gui) { '--windowed' } else { '--console' }
-          $ico = (Resolve-Path setup/icon.ico).Path
-          $hook = (Resolve-Path build-tools/redirect_hook.py).Path
-          pyinstaller --noconfirm --onefile $mode --icon $ico --runtime-hook $hook --paths $s[0].DirectoryName --name yt-install --specpath build $s[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Échec yt-install" }
+        run: cargo build --release
 
-      - name: Installateur Rust
-        shell: pwsh
-        run: |
-          cargo build --release --manifest-path setup/Cargo.toml
-          if ($LASTEXITCODE -ne 0) { throw "Échec installateur" }
+      # Les runtimes ne sont pas compilés ici : l'installateur les télécharge depuis la release v1.0.
+      - name: Installateur
+        run: cargo build --release --manifest-path setup/Cargo.toml
 
       - uses: actions/upload-artifact@v6
         with:
           name: yt-install-setup
           path: setup/target/release/yt-install-setup.exe
+          if-no-files-found: error
 
       - name: Release (tags v*)
         if: github.ref_type == 'tag'
