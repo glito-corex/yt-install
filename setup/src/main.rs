@@ -1,8 +1,9 @@
 #![windows_subsystem = "windows"]
 
 mod install;
+mod widgets;
 
-use eframe::egui::{self, Color32, RichText, ViewportCommand};
+use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, RichText, Sense, Stroke, ViewportCommand};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -11,41 +12,76 @@ use std::{
     },
     thread,
 };
+use widgets::*;
 
 const ICON: &[u8] = include_bytes!("../../icon.ico");
-const ACCENT: Color32 = Color32::from_rgb(220, 38, 38);
-const BACKGROUND: Color32 = Color32::from_rgb(17, 17, 21);
-const SURFACE: Color32 = Color32::from_rgb(28, 28, 34);
-const MUTED: Color32 = Color32::from_rgb(150, 150, 160);
+const LICENSE: &str = include_str!("../../LICENSE-YT-install");
+const LICENSE_URL: &str = "https://github.com/glito-corex/yt-install/blob/main/LICENSE-YT-install";
+const SIZE: [f32; 2] = [878.0, 573.0];
+const LEFT: f32 = 325.5;
+const RIGHT: f32 = 825.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Welcome,
+    License,
+    Location,
+    Installing,
+    Finish,
+    ConfirmUninstall,
+}
 
 enum Msg {
     Progress(f32, String),
     Done(Result<(), String>),
 }
 
-#[derive(PartialEq)]
-enum Page {
-    Options,
-    Working,
-    Done,
-    Error,
-    ConfirmUninstall,
-}
-
 struct Setup {
     page: Page,
     uninstalling: bool,
+    accepted: bool,
     dir: String,
     desktop: bool,
     menu: bool,
     progress: f32,
     status: String,
+    error: Option<String>,
     rx: Option<mpsc::Receiver<Msg>>,
     cancel: Arc<AtomicBool>,
-    logo: egui::TextureHandle,
 }
 
 impl Setup {
+    fn new(uninstalling: bool) -> Self {
+        // Le désinstalleur se trouve dans le dossier installé.
+        let dir = if uninstalling {
+            install::installed_dir().unwrap_or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|e| e.parent().map(Path::to_path_buf))
+                    .unwrap_or_default()
+            })
+        } else {
+            install::default_dir()
+        };
+        Setup {
+            page: if uninstalling { Page::ConfirmUninstall } else { Page::Welcome },
+            uninstalling,
+            accepted: false,
+            dir: dir.display().to_string(),
+            desktop: true,
+            menu: true,
+            progress: 0.0,
+            status: String::new(),
+            error: None,
+            rx: None,
+            cancel: Arc::default(),
+        }
+    }
+
+    fn busy(&self) -> bool {
+        self.page == Page::Installing && self.error.is_none()
+    }
+
     fn start(&mut self, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let options = install::Options {
@@ -55,12 +91,13 @@ impl Setup {
         };
         let uninstalling = self.uninstalling;
         let ctx = ctx.clone();
-        self.cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Arc::default();
         let cancel = self.cancel.clone();
         self.rx = Some(rx);
-        self.page = Page::Working;
+        self.page = Page::Installing;
+        self.error = None;
         self.progress = 0.0;
-        self.status = "Préparation…".into();
+        self.status = "Preparing...".into();
 
         thread::spawn(move || {
             let report = |p: f32, s: String| {
@@ -82,173 +119,239 @@ impl Setup {
         for msg in rx.try_iter() {
             match msg {
                 Msg::Progress(p, s) => (self.progress, self.status) = (p, s),
-                Msg::Done(Ok(())) => self.page = Page::Done,
-                Msg::Done(Err(e)) => (self.status, self.page) = (e, Page::Error),
+                Msg::Done(Ok(())) => self.page = Page::Finish,
+                Msg::Done(Err(e)) => self.error = Some(e),
             }
         }
     }
 
-    fn header(&self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.add(egui::Image::new(&self.logo).fit_to_exact_size(egui::vec2(48.0, 48.0)));
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new("YT-install").size(24.0).strong().color(Color32::WHITE));
-                ui.label(
-                    RichText::new(format!("Version {}  •  Corex Institut", install::VERSION))
-                        .color(MUTED),
-                );
-            });
-        });
+    fn sidebar(&self, ui: &mut egui::Ui) {
+        let steps: &[(&str, Page)] = if self.uninstalling {
+            &[("Uninstall", Page::ConfirmUninstall), ("Removing", Page::Installing), ("Finish", Page::Finish)]
+        } else {
+            &[
+                ("Welcome", Page::Welcome),
+                ("License", Page::License),
+                ("Install Location", Page::Location),
+                ("Installing", Page::Installing),
+                ("Finish", Page::Finish),
+            ]
+        };
+        text(ui, pos2(31.0, 49.5), "YT-install", 20.0, false, TEXT);
+        let y = |i: usize| 118.0 + 46.5 * i as f32;
+        let current = steps.iter().position(|s| s.1 == self.page).unwrap_or(0);
+        let p = ui.painter();
+        if current + 1 < steps.len() {
+            p.line_segment([pos2(35.0, y(current)), pos2(35.0, y(steps.len() - 1))], Stroke::new(1.0_f32, BORDER));
+        }
+        for (i, (name, _)) in steps.iter().enumerate() {
+            let active = i == current;
+            ui.painter().circle_filled(pos2(35.0, y(i)), 3.0, if active { ACCENT } else { DOT });
+            text(ui, pos2(53.0, y(i)), name, 21.0, active, if active { Color32::WHITE } else { MUTED });
+        }
     }
 
-    fn options(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new("Dossier d'installation").color(MUTED));
-        ui.horizontal(|ui| {
-            let width = ui.available_width() - 100.0;
-            ui.add(egui::TextEdit::singleline(&mut self.dir).desired_width(width));
-            if ui.button("Parcourir…").clicked() {
-                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                    self.dir = folder.join("yt-install").display().to_string();
-                }
-            }
-        });
-        ui.add_space(10.0);
-        ui.checkbox(&mut self.desktop, "Créer un raccourci sur le Bureau");
-        ui.checkbox(&mut self.menu, "Créer un raccourci dans le menu Démarrer");
-        ui.add_space(10.0);
-        let size = install::download_size() as f64 / 1_048_576.0;
-        ui.label(
-            RichText::new(format!("Connexion Internet requise : {size:.0} Mo à télécharger."))
-                .small()
-                .color(MUTED),
-        );
+    fn title(&self, ui: &egui::Ui, title: &str, subtitle: &str) {
+        text(ui, pos2(LEFT, 100.0), title, 41.0, false, Color32::WHITE);
+        text(ui, pos2(LEFT, 147.5), subtitle, 17.5, false, MUTED);
     }
 
-    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match self.page {
-            Page::Options => {
-                let valid = Path::new(self.dir.trim()).is_absolute();
-                let text = if install::installed_dir().is_some() { "Mettre à jour" } else { "Installer" };
-                if ui.add_enabled(valid, primary(text)).clicked() {
-                    self.start(ctx);
+    fn content(&mut self, ui: &mut egui::Ui) {
+        let card_rect = |top: f32, bottom: f32| Rect::from_min_max(pos2(LEFT, top), pos2(RIGHT, bottom));
+        match self.page {
+            Page::Welcome => {
+                self.title(ui, "Welcome to YT-install", "This wizard will install YT-install on your computer.");
+                card(ui, card_rect(189.0, 300.0));
+                text(ui, pos2(345.0, 222.0), &format!("Version {}", install::VERSION), 19.0, true, TEXT);
+                let mb = install::download_size() as f64 / 1_048_576.0;
+                text(ui, pos2(345.0, 254.0), "Published by Corex Institut", 16.0, false, MUTED);
+                text(ui, pos2(345.0, 278.0), &format!("Internet connection required ({mb:.0} MB to download)"), 16.0, false, MUTED);
+            }
+            Page::License => {
+                self.title(ui, "License agreement", "Please read the license before continuing.");
+                let rect = card_rect(172.0, 402.0);
+                card(ui, rect);
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(16.0)));
+                egui::ScrollArea::vertical().auto_shrink(false).show(&mut inner, |ui| {
+                    // Les retours à la ligne du fichier sont retirés : le texte suit la largeur du cadre.
+                    for paragraph in LICENSE.replace('\r', "").split("\n\n") {
+                        ui.label(RichText::new(paragraph.replace('\n', " ")).size(13.5).color(MUTED));
+                        ui.add_space(6.0);
+                    }
+                });
+                let link = Rect::from_min_size(pos2(LEFT, 411.0), vec2(200.0, 22.0));
+                let mut row = ui.new_child(egui::UiBuilder::new().max_rect(link));
+                row.hyperlink_to(RichText::new("View on GitHub").size(14.0).color(ACCENT), LICENSE_URL);
+                text(ui, pos2(LEFT, 462.0), "I accept the license agreement", 19.0, false, TEXT);
+                toggle(ui, pos2(790.5, 462.0), &mut self.accepted);
+            }
+            Page::Location => {
+                self.title(ui, "Choose where to install", "Select the folder where YT-install will be installed.");
+                card(ui, card_rect(189.0, 280.5));
+                let field = Rect::from_min_max(pos2(345.0, 221.0), pos2(700.0, 249.0));
+                ui.put(field, egui::TextEdit::singleline(&mut self.dir).frame(false).font(egui::FontId::proportional(18.0)).text_color(TEXT).vertical_align(egui::Align::Center));
+                let browse = Rect::from_min_max(pos2(714.0, 216.0), pos2(805.0, 253.0));
+                if button(ui, browse, "Browse", Style::Outline, true) {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        self.dir = folder.join("YT-install").display().to_string();
+                    }
                 }
-                if ui.add(secondary("Annuler")).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                text(ui, pos2(LEFT, 340.5), "Create desktop shortcut", 21.0, false, TEXT);
+                toggle(ui, pos2(790.5, 340.5), &mut self.desktop);
+                text(ui, pos2(LEFT, 398.5), "Add to Start menu", 21.0, false, TEXT);
+                toggle(ui, pos2(790.5, 398.5), &mut self.menu);
+            }
+            Page::Installing => {
+                if let Some(error) = &self.error {
+                    self.title(ui, "Something went wrong", "The operation could not be completed.");
+                    let rect = card_rect(189.0, 330.0);
+                    card(ui, rect);
+                    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(18.0)));
+                    egui::ScrollArea::vertical().show(&mut inner, |ui| {
+                        ui.label(RichText::new(error).size(15.0).color(TEXT));
+                    });
+                } else {
+                    if self.uninstalling {
+                        self.title(ui, "Uninstalling", "Removing YT-install from your computer.");
+                    } else {
+                        self.title(ui, "Installing", "Please wait while YT-install is being installed.");
+                    }
+                    card(ui, card_rect(189.0, 290.0));
+                    text(ui, pos2(345.0, 222.0), &self.status, 16.0, false, TEXT);
+                    let track = Rect::from_min_max(pos2(345.0, 252.0), pos2(805.0, 260.0));
+                    ui.painter().rect_filled(track, 4.0, BORDER);
+                    let done = track.width() * self.progress.clamp(0.0, 1.0);
+                    if done >= 8.0 {
+                        gradient(ui, Rect::from_min_size(track.min, vec2(done, 8.0)), 4.0);
+                    }
+                    ui.painter().text(pos2(805.0, 222.0), Align2::RIGHT_CENTER, format!("{:.0}%", self.progress * 100.0), font(16.0, true), MUTED);
                 }
             }
-            Page::Working => {
-                if !self.uninstalling && ui.add(secondary("Annuler")).clicked() {
-                    self.cancel.store(true, Ordering::Relaxed);
-                }
-            }
-            Page::Done => {
-                if !self.uninstalling && ui.add(primary("Lancer YT-install")).clicked() {
-                    // Passer par l'Explorateur donne à l'application sa propre console.
-                    let exe = Path::new(self.dir.trim()).join(install::APP_EXE);
-                    let _ = std::process::Command::new("explorer.exe").arg(exe).spawn();
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-                if ui.add(secondary("Fermer")).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
-                }
-            }
-            Page::Error => {
-                if ui.add(primary("Réessayer")).clicked() {
-                    self.start(ctx);
-                }
-                if ui.add(secondary("Retour")).clicked() {
-                    self.page = if self.uninstalling { Page::ConfirmUninstall } else { Page::Options };
+            Page::Finish => {
+                if self.uninstalling {
+                    self.title(ui, "Uninstall complete", "Your downloaded files have been kept.");
+                } else {
+                    self.title(ui, "You're all set", "YT-install has been installed successfully.");
                 }
             }
             Page::ConfirmUninstall => {
-                if ui.add(primary("Désinstaller")).clicked() {
-                    self.start(ctx);
+                self.title(ui, "Uninstall YT-install", "The application will be removed from this folder.");
+                card(ui, card_rect(189.0, 280.5));
+                text(ui, pos2(345.0, 235.0), &self.dir, 18.0, false, TEXT);
+            }
+        }
+    }
+
+    fn footer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let cancel = Rect::from_min_max(pos2(290.0, 516.5), pos2(379.5, 554.0));
+        let back = Rect::from_min_max(pos2(390.0, 516.5), pos2(464.0, 554.0));
+        let next = Rect::from_min_max(pos2(726.5, 516.0), pos2(852.0, 555.0));
+        let close = |ctx: &egui::Context| ctx.send_viewport_cmd(ViewportCommand::Close);
+        let secondary = |ui: &mut egui::Ui, r, label| button(ui, r, label, Style::Secondary, true);
+
+        match self.page {
+            Page::Welcome => {
+                if secondary(ui, cancel, "Cancel") {
+                    close(ctx);
                 }
-                if ui.add(secondary("Annuler")).clicked() {
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                if button(ui, next, "Next", Style::Primary, true) {
+                    self.page = Page::License;
                 }
             }
-        });
+            Page::License => {
+                if secondary(ui, cancel, "Cancel") {
+                    close(ctx);
+                }
+                if secondary(ui, back, "Back") {
+                    self.page = Page::Welcome;
+                }
+                if button(ui, next, "Next", Style::Primary, self.accepted) {
+                    self.page = Page::Location;
+                }
+            }
+            Page::Location => {
+                if secondary(ui, cancel, "Cancel") {
+                    close(ctx);
+                }
+                if secondary(ui, back, "Back") {
+                    self.page = Page::License;
+                }
+                let valid = Path::new(self.dir.trim()).is_absolute();
+                if button(ui, next, "Next", Style::Primary, valid) {
+                    self.start(ctx);
+                }
+            }
+            Page::Installing if self.error.is_some() => {
+                if secondary(ui, cancel, "Cancel") {
+                    close(ctx);
+                }
+                if secondary(ui, back, "Back") {
+                    self.page = if self.uninstalling { Page::ConfirmUninstall } else { Page::Location };
+                }
+                if button(ui, next, "Retry", Style::Primary, true) {
+                    self.start(ctx);
+                }
+            }
+            Page::Installing => {
+                if !self.uninstalling && secondary(ui, cancel, "Cancel") {
+                    self.cancel.store(true, Ordering::Relaxed);
+                }
+            }
+            Page::Finish => {
+                if self.uninstalling {
+                    if button(ui, next, "Close", Style::Primary, true) {
+                        close(ctx);
+                    }
+                } else {
+                    if secondary(ui, cancel, "Close") {
+                        close(ctx);
+                    }
+                    if button(ui, next, "Launch", Style::Primary, true) {
+                        // Passer par l'Explorateur donne à l'application sa propre console.
+                        let exe = Path::new(self.dir.trim()).join(install::APP_EXE);
+                        let _ = std::process::Command::new("explorer.exe").arg(exe).spawn();
+                        close(ctx);
+                    }
+                }
+            }
+            Page::ConfirmUninstall => {
+                if secondary(ui, cancel, "Cancel") {
+                    close(ctx);
+                }
+                if button(ui, next, "Uninstall", Style::Primary, true) {
+                    self.start(ctx);
+                }
+            }
+        }
     }
 }
 
-fn primary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(15.0).strong().color(Color32::WHITE))
-        .fill(ACCENT)
-        .rounding(6.0)
-        .min_size(egui::vec2(140.0, 34.0))
-}
-
-fn secondary(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text).size(15.0))
-        .rounding(6.0)
-        .min_size(egui::vec2(100.0, 34.0))
-}
-
 impl eframe::App for Setup {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4] // coins arrondis : le fond de la fenêtre reste transparent
+    }
+
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.receive();
 
         // Fermer pendant le travail : on annule proprement au lieu de couper l'écriture.
-        if self.page == Page::Working && ctx.input(|i| i.viewport().close_requested()) {
+        if self.busy() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.cancel.store(true, Ordering::Relaxed);
         }
 
-        let frame = egui::Frame::none().fill(BACKGROUND).inner_margin(20.0);
-        egui::TopBottomPanel::top("header").frame(frame).show(ctx, |ui| self.header(ui));
-        egui::TopBottomPanel::bottom("footer")
-            .frame(frame)
-            .show(ctx, |ui| self.footer(ui, ctx));
-        egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BACKGROUND).inner_margin(egui::Margin::symmetric(20.0, 0.0)))
-            .show(ctx, |ui| {
-                egui::Frame::none()
-                    .fill(SURFACE)
-                    .rounding(10.0)
-                    .inner_margin(16.0)
-                    .show(ui, |ui| {
-                        ui.set_min_size(ui.available_size());
-                        match self.page {
-                            Page::Options => self.options(ui),
-                            Page::Working => {
-                                ui.label(RichText::new(if self.uninstalling {
-                                    "Désinstallation en cours"
-                                } else {
-                                    "Installation en cours"
-                                }).size(18.0).strong());
-                                ui.add_space(14.0);
-                                ui.add(egui::ProgressBar::new(self.progress).fill(ACCENT).show_percentage());
-                                ui.add_space(8.0);
-                                ui.label(RichText::new(&self.status).color(MUTED));
-                            }
-                            Page::Done => {
-                                ui.label(RichText::new(if self.uninstalling {
-                                    "Désinstallation terminée"
-                                } else {
-                                    "Installation terminée"
-                                }).size(18.0).strong());
-                                ui.add_space(8.0);
-                                ui.label(RichText::new(if self.uninstalling {
-                                    "Tes téléchargements sont conservés."
-                                } else {
-                                    "YT-install est prêt à être utilisé."
-                                }).color(MUTED));
-                            }
-                            Page::Error => {
-                                ui.label(RichText::new("Une erreur est survenue").size(18.0).strong().color(ACCENT));
-                                ui.add_space(8.0);
-                                egui::ScrollArea::vertical().show(ui, |ui| ui.label(&self.status));
-                            }
-                            Page::ConfirmUninstall => {
-                                ui.label(RichText::new("Désinstaller YT-install ?").size(18.0).strong());
-                                ui.add_space(8.0);
-                                ui.label(RichText::new(&self.dir).color(MUTED));
-                            }
-                        }
-                    });
-            });
+        egui::CentralPanel::default().frame(egui::Frame::none()).show(ctx, |ui| {
+            chrome(ui);
+            // La fenêtre n'a pas de barre de titre : le haut sert à la déplacer.
+            let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(SIZE[0], 32.0));
+            if ui.interact(bar, egui::Id::new("drag"), Sense::drag()).drag_started() {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+            window_dots(ui, ctx);
+            self.sidebar(ui);
+            self.content(ui);
+            self.footer(ui, ctx);
+        });
     }
 }
 
@@ -256,14 +359,14 @@ fn main() -> eframe::Result {
     let uninstalling = std::env::args().any(|a| a == "--uninstall");
     let img = image::load_from_memory(ICON).expect("icône").into_rgba8();
     let (width, height) = img.dimensions();
-    let size = [width as usize, height as usize];
-    let title = if uninstalling { "Désinstallation de YT-install" } else { "Installation de YT-install" };
+    let title = if uninstalling { "YT-install Uninstall" } else { "YT-install Setup" };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([540.0, 390.0])
+            .with_inner_size(SIZE)
             .with_resizable(false)
-            .with_maximize_button(false)
-            .with_icon(egui::IconData { rgba: img.as_raw().clone(), width, height }),
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_icon(egui::IconData { rgba: img.into_raw(), width, height }),
         centered: true,
         ..Default::default()
     };
@@ -272,36 +375,8 @@ fn main() -> eframe::Result {
         title,
         options,
         Box::new(move |cc| {
-            cc.egui_ctx.set_theme(egui::Theme::Dark);
-            cc.egui_ctx.all_styles_mut(|s| s.spacing.item_spacing = egui::vec2(8.0, 6.0));
-            let logo = cc.egui_ctx.load_texture(
-                "logo",
-                egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()),
-                egui::TextureOptions::LINEAR,
-            );
-            // Le désinstalleur se trouve dans le dossier installé.
-            let dir = if uninstalling {
-                install::installed_dir().unwrap_or_else(|| {
-                    std::env::current_exe()
-                        .ok()
-                        .and_then(|e| e.parent().map(Path::to_path_buf))
-                        .unwrap_or_default()
-                })
-            } else {
-                install::default_dir()
-            };
-            Ok(Box::new(Setup {
-                page: if uninstalling { Page::ConfirmUninstall } else { Page::Options },
-                uninstalling,
-                dir: dir.display().to_string(),
-                desktop: true,
-                menu: true,
-                progress: 0.0,
-                status: String::new(),
-                rx: None,
-                cancel: Arc::default(),
-                logo,
-            }))
+            setup_style(&cc.egui_ctx);
+            Ok(Box::new(Setup::new(uninstalling)))
         }),
     )
 }

@@ -53,7 +53,7 @@ fn main() {
     res.set_icon("../icon.ico");
     res.set_manifest(MANIFEST);
     res.set("ProductName", "YT-install");
-    res.set("FileDescription", "Installation de YT-install");
+    res.set("FileDescription", "YT-install Setup");
     res.set("CompanyName", "Corex Institut");
     res.compile().expect("ressources Windows");
 }

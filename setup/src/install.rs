@@ -64,7 +64,7 @@ pub fn default_dir() -> PathBuf {
     installed_dir().unwrap_or_else(|| {
         dirs::data_local_dir()
             .unwrap_or_default()
-            .join(r"Programs\yt-install")
+            .join(r"Programs\YT-install")
     })
 }
 
@@ -110,28 +110,28 @@ fn download(
     cancel: &AtomicBool,
     progress: &dyn Fn(u64),
 ) -> Result<(), String> {
-    let response = agent.get(r.url).call().map_err(|e| fail("Connexion", e))?;
+    let response = agent.get(r.url).call().map_err(|e| fail("Connection", e))?;
     let mut reader = response.into_reader();
-    let mut file = fs::File::create(dest).map_err(|e| fail("Écriture", e))?;
+    let mut file = fs::File::create(dest).map_err(|e| fail("Write", e))?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; 64 * 1024];
     let mut done = 0u64;
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("Installation annulée.".into());
+            return Err("Installation cancelled.".into());
         }
-        let n = reader.read(&mut buffer).map_err(|e| fail("Réseau", e))?;
+        let n = reader.read(&mut buffer).map_err(|e| fail("Network", e))?;
         if n == 0 {
             break;
         }
-        file.write_all(&buffer[..n]).map_err(|e| fail("Écriture", e))?;
+        file.write_all(&buffer[..n]).map_err(|e| fail("Write", e))?;
         hasher.update(&buffer[..n]);
         done += n as u64;
         progress(done);
     }
-    file.sync_all().map_err(|e| fail("Écriture", e))?;
+    file.sync_all().map_err(|e| fail("Write", e))?;
     if format!("{:x}", hasher.finalize()) != r.sha256 {
-        return Err("Fichier corrompu ou modifié (SHA-256 différent).".into());
+        return Err("Corrupted or modified file (SHA-256 mismatch).".into());
     }
     Ok(())
 }
@@ -159,7 +159,7 @@ fn fetch_runtimes(dir: &Path, cancel: &AtomicBool, report: &Report) -> Result<Ve
             let speed = mb(done) / start.elapsed().as_secs_f64().max(0.001);
             report(
                 (0.9 * (before + done) as f64 / total) as f32,
-                format!("{} : {:.1} / {:.1} Mo ({speed:.1} Mo/s)", r.file, mb(done), mb(r.size)),
+                format!("{}: {:.1} / {:.1} MB ({speed:.1} MB/s)", r.file, mb(done), mb(r.size)),
             );
         };
         let mut attempt = 1;
@@ -171,7 +171,7 @@ fn fetch_runtimes(dir: &Path, cancel: &AtomicBool, report: &Report) -> Result<Ve
                 }
                 Err(_) => {
                     attempt += 1;
-                    report((0.9 * before as f64 / total) as f32, format!("Nouvel essai ({attempt}/3)…"));
+                    report((0.9 * before as f64 / total) as f32, format!("Retrying ({attempt}/3)..."));
                     thread::sleep(Duration::from_secs(2));
                 }
             }
@@ -223,27 +223,27 @@ fn register(dir: &Path) -> io::Result<()> {
 
 fn write_files(o: &Options, cancel: &AtomicBool, report: &Report) -> Result<(), String> {
     let dir = &o.dir;
-    fs::create_dir_all(dir.join("lib")).map_err(|e| fail("Création du dossier", e))?;
+    fs::create_dir_all(dir.join("lib")).map_err(|e| fail("Creating folder", e))?;
     let fetched = fetch_runtimes(dir, cancel, report)?;
 
-    report(0.92, "Copie de l'application…".into());
-    let locked = |name: &str, e: io::Error| format!("{name} : {e}\nFerme YT-install puis réessaie.");
+    report(0.92, "Copying the application...".into());
+    let locked = |name: &str, e: io::Error| format!("{name} : {e}\nClose YT-install and try again.");
     for r in fetched {
         fs::rename(part(dir, r), dir.join("lib").join(r.file)).map_err(|e| locked(r.file, e))?;
     }
     fs::write(dir.join(APP_EXE), APP).map_err(|e| locked(APP_EXE, e))?;
 
-    report(0.95, "Création des raccourcis…".into());
-    let me = std::env::current_exe().map_err(|e| fail("Désinstalleur", e))?;
+    report(0.95, "Creating shortcuts...".into());
+    let me = std::env::current_exe().map_err(|e| fail("Uninstaller", e))?;
     let uninstaller = dir.join(UNINSTALLER);
     if me != uninstaller {
-        fs::copy(me, uninstaller).map_err(|e| fail("Désinstalleur", e))?;
+        fs::copy(me, uninstaller).map_err(|e| fail("Uninstaller", e))?;
     }
     for link in links(o.desktop, o.menu) {
-        create_shortcut(&link, &dir.join(APP_EXE), dir).map_err(|e| fail("Raccourci", e))?;
+        create_shortcut(&link, &dir.join(APP_EXE), dir).map_err(|e| fail("Shortcut", e))?;
     }
-    register(dir).map_err(|e| fail("Registre", e))?;
-    report(1.0, "Terminé".into());
+    register(dir).map_err(|e| fail("Registry", e))?;
+    report(1.0, "Done".into());
     Ok(())
 }
 
@@ -271,7 +271,7 @@ pub fn uninstall(dir: &Path) -> Result<(), String> {
     for file in files {
         match fs::remove_file(&file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => {
-                return Err(format!("{} : {e}\nFerme YT-install puis réessaie.", file.display()));
+                return Err(format!("{} : {e}\nClose YT-install and try again.", file.display()));
             }
             _ => {}
         }
@@ -279,7 +279,7 @@ pub fn uninstall(dir: &Path) -> Result<(), String> {
 
     let uninstaller = dir.join(UNINSTALLER);
     if std::env::current_exe().is_ok_and(|me| me == uninstaller) {
-        self_replace::self_delete_outside_path(dir).map_err(|e| fail("Désinstalleur", e))?;
+        self_replace::self_delete_outside_path(dir).map_err(|e| fail("Uninstaller", e))?;
     } else {
         let _ = fs::remove_file(uninstaller);
     }
